@@ -7,8 +7,10 @@ namespace KeyboardSwitcher;
 /// <summary>
 /// Working in programs that run as administrator. Windows doesn't pass the keystrokes of such windows to a program
 /// without admin rights, so KeyboardSwitcher itself must run elevated. To avoid a UAC prompt at every start, a Task
-/// Scheduler task "with highest privileges" starts it (at sign-in, if autostart is on). The task is deleted when the
-/// option is turned off, and by "KeyboardSwitcher.exe --uninstall".
+/// Scheduler task "with highest privileges" starts it: the copy started normally (from the Start menu or from the Run
+/// entry at sign-in) runs the task and closes. The task has no trigger of its own - autostart stays the Run entry, so the
+/// app is listed in Windows' Startup apps. The task is deleted when the option is turned off, and by
+/// "KeyboardSwitcher.exe --uninstall" (also called by the installer).
 /// </summary>
 internal static class Elevation
 {
@@ -75,7 +77,21 @@ internal static class Elevation
 
     public static bool TaskExists() => Schtasks($"/Query /TN \"{TaskName}\"").code == 0;
 
-    /// <summary>Does the task start the app at sign-in.</summary>
+    /// <summary>
+    /// Does the task start this exe? After the app moved (e.g. installed into Program Files) the task still starts the
+    /// old file, and only a copy with admin rights can update it.
+    /// </summary>
+    public static bool TaskStartsThisExe()
+    {
+        var (code, xml) = Schtasks($"/Query /TN \"{TaskName}\" /XML");
+        if (code != 0) return false;
+        var m = System.Text.RegularExpressions.Regex.Match(xml, "<Command>(.*?)</Command>");
+        if (!m.Success) return false;
+        var cmd = System.Net.WebUtility.HtmlDecode(m.Groups[1].Value).Trim('"');
+        return cmd.Equals(Environment.ProcessPath, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Does the task start the app at sign-in (versions 0.2-0.3; now autostart is the Run entry).</summary>
     public static bool TaskAtLogon()
     {
         var (code, xml) = Schtasks($"/Query /TN \"{TaskName}\" /XML");

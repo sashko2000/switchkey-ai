@@ -286,6 +286,9 @@ internal sealed class SettingsWindow
             AiDevice = DeviceCodes[Math.Clamp((int)SendMessage(_ctl[ID_DEVICE], CB_GETCURSEL, IntPtr.Zero, IntPtr.Zero), 0, DeviceCodes.Length - 1)],
             AiMaxChars = src.AiMaxChars,
             NeverSwitch = src.NeverSwitch,
+            UserWords = src.UserWords,
+            LearnFromCorrections = src.LearnFromCorrections,
+            LearnLogSwitches = src.LearnLogSwitches,
             ExcludedApps = ListItems(),
         };
         return s;

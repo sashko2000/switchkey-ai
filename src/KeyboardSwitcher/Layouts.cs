@@ -194,3 +194,27 @@ public static class Layouts
         return i < 0 ? c : (to == Lang.En ? EnShiftDigits : CyrShiftDigits)[i];
     }
 }
+
+/// <summary>"ru:слово" entries of Settings.UserWords.</summary>
+public static class UserWord
+{
+    public static string Code(Lang l) => l switch { Lang.Ru => "ru", Lang.Uk => "uk", Lang.Hi => "hi", _ => "en" };
+
+    public static Lang? Parse(string? code) => code?.Trim().ToLowerInvariant() switch
+    {
+        "en" => Lang.En, "ru" => Lang.Ru, "uk" => Lang.Uk, "hi" => Lang.Hi, _ => null
+    };
+
+    public static bool TryParse(string entry, out Lang lang, out string word)
+    {
+        lang = Lang.En;
+        word = "";
+        int i = entry.IndexOf(':');
+        if (i <= 0 || Parse(entry[..i]) is not Lang l) return false;
+        word = entry[(i + 1)..].Trim();
+        lang = l;
+        return word.Length >= 2;
+    }
+
+    public static string Make(Lang lang, string word) => Code(lang) + ":" + word.Trim().ToLowerInvariant();
+}

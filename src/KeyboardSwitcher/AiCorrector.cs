@@ -304,10 +304,7 @@ internal sealed class AiCorrector : IDisposable
         const string system =
             "You are a helpful assistant that runs locally on the user's computer. Answer in the language of the user's " +
             "last message. Be concise and accurate; if you are not sure, say so. Use plain text, no Markdown tables.";
-        // Rough budget in characters: Cyrillic ~2-3 characters per token, the answer needs room too
-        int budget = IsNetwork ? 60000
-                   : Device.StartsWith("NPU (Ryzen", StringComparison.Ordinal) ? 3000
-                   : Device.StartsWith("NPU", StringComparison.Ordinal) ? 1800 : 10000;
+        int budget = PromptBudget;
         var kept = new List<ChatMessage>();
         int used = system.Length;
         for (int i = history.Count - 1; i >= 0; i--)
@@ -341,6 +338,37 @@ internal sealed class AiCorrector : IDisposable
             LastUsed = DateTime.Now;
         }
         if (raw.Contains("<think>") && !raw.Contains("</think>")) return "";
+        return Think.Replace(raw, "").Replace("<think>", "").Replace("</think>", "").Trim();
+    }
+
+    /// <summary>Rough prompt budget in characters: Cyrillic ~2-3 characters per token, the answer needs room too.</summary>
+    public int PromptBudget => IsNetwork ? 60000
+        : Device.StartsWith("NPU (Ryzen", StringComparison.Ordinal) ? 3000
+        : Device.StartsWith("NPU", StringComparison.Ordinal) ? 1800 : 10000;
+
+    /// <summary>One request with its own instructions (analysis of the learning journal). Reasoning is removed from the answer.</summary>
+    public string Ask(string system, string user)
+    {
+        var json = System.Text.Json.JsonSerializer.Serialize(new object[]
+        {
+            new { role = "system", content = system },
+            new { role = "user", content = user },
+        });
+        if (Status != State.Ready) throw new InvalidOperationException(L.T("err.not_ready", Message));
+        int maxNew = Device.StartsWith("NPU", StringComparison.Ordinal) ? NpuMinResponseTokens : Math.Max(NpuMinResponseTokens, 2048);
+        string raw;
+        lock (_gen)
+        {
+            var be = Volatile.Read(ref _backend) ?? throw new InvalidOperationException(L.T("err.unloaded"));
+            LastUsed = DateTime.Now;
+            try { raw = be.GenerateChat(json, false, maxNew); }
+            catch (InvalidOperationException ex)
+            {
+                Log.Write("Chat mode failed (" + ex.Message + "), falling back to a plain request");
+                raw = be.GenerateText(system + "\n\n" + user + "\n\nAnswer:", maxNew);
+            }
+            LastUsed = DateTime.Now;
+        }
         return Think.Replace(raw, "").Replace("<think>", "").Replace("</think>", "").Trim();
     }
 

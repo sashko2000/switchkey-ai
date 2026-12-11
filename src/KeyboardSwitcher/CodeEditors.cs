@@ -42,8 +42,9 @@ internal sealed class CodeEditorProbe : IDisposable
 
     /// <summary>
     /// Visual Studio is not asked during its first minute and a half: while it starts, a UI Automation client makes WPF
-    /// build automation objects for the whole window, and Visual Studio hung (24.11.2026). Meanwhile its WPF windows
-    /// count as the code editor (no auto-correction - better than changing code).
+    /// build automation objects for the whole window, and Visual Studio hung (24.11.2026). Meanwhile the auto-correction
+    /// works (11.12.2026: counting it as the code editor lost Russian chat prompts typed right after starting; code typed
+    /// in English is practically never switched).
     /// </summary>
     internal static readonly TimeSpan StartupGrace = TimeSpan.FromSeconds(90);
 
@@ -108,9 +109,10 @@ internal sealed class CodeEditorProbe : IDisposable
                 var why = Hold(hwnd, pid);
                 if (why != null)
                 {
-                    // Starting up: count as the editor; busy: keep the last answer; paused: auto-correct (the pause
-                    // comes from a chat window, where the auto-correction is wanted)
-                    _inEditor = why switch { "starting" => true, "busy" => _inEditor, _ => false };
+                    // Busy: keep the last answer. Paused: auto-correct (the pause comes from a chat window, where the
+                    // auto-correction is wanted). Starting: auto-correct too - what is typed right after starting is
+                    // mostly a chat prompt or a search, and code typed in English is practically never switched
+                    _inEditor = why switch { "busy" => _inEditor, _ => false };
                     var held = $"{_cachedExe}: {why} -> {(_inEditor ? "no auto-correction" : "auto-correction")} (not asked)";
                     if (held != _lastLogged) { Log.Write(held); _lastLogged = held; }
                     continue;

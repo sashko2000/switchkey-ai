@@ -20,6 +20,7 @@ internal static class Program
     private static int Main(string[] args)
     {
         if (args.Any(a => a.Equals("--uninstall", StringComparison.OrdinalIgnoreCase))) return Uninstall();
+        if (args.Any(a => a.Equals("--exit", StringComparison.OrdinalIgnoreCase))) return ExitRunning();
 
         var mutex = TakeMutex();
         if (mutex == null)
@@ -56,7 +57,9 @@ internal static class Program
             if (settings.RunElevated && !Elevation.IsElevated)
             {
                 mutex.ReleaseMutex();
-                if ((Elevation.TaskExists() && Elevation.RunTask()) || Elevation.RestartElevated())
+                // Through the task when it starts this exe (no prompt); otherwise - moved or no task - with a UAC prompt,
+                // and the elevated copy then updates the task
+                if ((Elevation.TaskStartsThisExe() && Elevation.RunTask()) || Elevation.RestartElevated())
                 {
                     Log.Write("Continuing in a copy with administrator rights");
                     mutex.Dispose();
@@ -91,6 +94,25 @@ internal static class Program
     }
 
     /// <summary>
+    /// "KeyboardSwitcher.exe --exit": close the running copy (also one with admin rights) and wait until it has closed.
+    /// The installer calls it before replacing files, so that nothing is in use.
+    /// </summary>
+    private static int ExitRunning()
+    {
+        uint msg = Native.RegisterWindowMessage(Native.ExitMessageName);
+        if (msg == 0) return 1;
+        Native.PostMessage((IntPtr)0xFFFF /* HWND_BROADCAST */, msg, IntPtr.Zero, IntPtr.Zero);
+        using var m = new Mutex(false, MutexName);
+        try
+        {
+            if (!m.WaitOne(TimeSpan.FromSeconds(10))) return 1;   // still running
+            m.ReleaseMutex();
+        }
+        catch (AbandonedMutexException) { }
+        return 0;
+    }
+
+    /// <summary>
     /// "KeyboardSwitcher.exe --uninstall": remove what the app registered in Windows - the Task Scheduler task
     /// (Windows may ask for confirmation) and the autostart entry. Downloaded models and settings stay; the message
     /// says where they are.
@@ -101,6 +123,7 @@ internal static class Program
         Log.Write("Uninstall");
         bool task = Elevation.DeleteTask();
         TrayApp.RemoveAutostartEntry();
+        if (Environment.GetCommandLineArgs().Any(a => a.Equals("--quiet", StringComparison.OrdinalIgnoreCase))) return task ? 0 : 1;
         Native.MessageBox(IntPtr.Zero, L.T(task ? "msg.uninstalled" : "msg.uninstall_task_left", Elevation.TaskName,
             AiSetup.BaseDir, Path.GetDirectoryName(Settings.FilePath)), "KeyboardSwitcher", task ? 0x40u : 0x30u);
         return task ? 0 : 1;

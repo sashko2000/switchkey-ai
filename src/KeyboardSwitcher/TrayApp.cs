@@ -7,13 +7,13 @@ using static KeyboardSwitcher.Native;
 namespace KeyboardSwitcher;
 
 /// <summary>Tray icon, menu and hotkeys. Runs on the app's main thread.</summary>
-internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWindow.IHost, ChatWindow.IHost, NetModelsWindow.IHost
+internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWindow.IHost, ChatWindow.IHost, NetModelsWindow.IHost, LearnWindow.IHost
 {
     private const uint WM_TRAY = WM_APP + 1, WM_INVOKE = WM_APP + 2;
     private const int HK_LAST = 1, HK_SELECTION = 2, HK_AI = 3, HK_TRANSLATE = 4, HK_CHAT = 5;
     private static readonly int[] AllHotkeyIds = { HK_LAST, HK_SELECTION, HK_AI, HK_TRANSLATE, HK_CHAT };
     private const int CMD_AUTO = 1, CMD_LAST = 2, CMD_SEL = 3, CMD_AI = 4, CMD_TRANSLATE = 5, CMD_RELOAD = 6, CMD_UNLOAD = 7, CMD_ASSISTANT = 13, CMD_CHAT = 14,
-        CMD_SETTINGS = 8, CMD_CANCEL_INSTALL = 9, CMD_LOG = 10, CMD_ABOUT = 11, CMD_EXIT = 12;
+        CMD_SETTINGS = 8, CMD_CANCEL_INSTALL = 9, CMD_LOG = 10, CMD_ABOUT = 11, CMD_EXIT = 12, CMD_LEARN_REC = 15, CMD_LEARN = 16;
     private const string AppName = "KeyboardSwitcher";
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
@@ -23,7 +23,7 @@ internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWind
 
     private IntPtr _hwnd;
     private WndProc? _wndProc;
-    private uint _taskbarCreated, _showMessage;
+    private uint _taskbarCreated, _showMessage, _exitMessage;
     private bool _trayAdded;
     private int _trayRetries;
     private const int TrayRetryTimerId = 2;
@@ -64,6 +64,11 @@ internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWind
                 _settings.Save();
             }
         });
+        _monitor.Corrected += e => Invoke(() =>
+        {
+            LearnLog.Add(e);
+            LearnWindow.Current?.Refresh();
+        });
     }
 
     public void Run()
@@ -73,7 +78,7 @@ internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWind
         AddTrayIcon();
         RegisterHotkeys();
         ApplySettings(first: true);
-        SyncElevationTask();
+        SyncAutostart();
         if (_settings.RunElevated && !Elevation.IsElevated) Notify(AppName, L.T("note.not_elevated"), true);
         SetTimer(_hwnd, (UIntPtr)IdleTimerId, 30_000, IntPtr.Zero); // model idle check
 
@@ -88,6 +93,8 @@ internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWind
             if (cw != IntPtr.Zero && (_chat!.PreTranslate(ref msg) || IsDialogMessage(cw, ref msg))) continue;
             var nw = NetModelsWindow.Current?.Hwnd ?? IntPtr.Zero;
             if (nw != IntPtr.Zero && (NetModelsWindow.Current!.PreTranslate(ref msg) || IsDialogMessage(nw, ref msg))) continue;
+            var lw = LearnWindow.Current?.Hwnd ?? IntPtr.Zero;
+            if (lw != IntPtr.Zero && (LearnWindow.Current!.PreTranslate(ref msg) || IsDialogMessage(lw, ref msg))) continue;
             TranslateMessage(ref msg);
             DispatchMessage(ref msg);
         }
@@ -121,10 +128,12 @@ internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWind
         Input.OwnerWindow = _hwnd;
         _taskbarCreated = RegisterWindowMessage("TaskbarCreated");
         _showMessage = RegisterWindowMessage(ShowMessageName);
+        _exitMessage = RegisterWindowMessage(ExitMessageName);
         // With admin rights Windows blocks messages from Explorer and other normal programs: let these two through
         // ("TaskbarCreated" - the tray is ready / Explorer restarted; ours - a second copy asks to show the icon)
         ChangeWindowMessageFilterEx(_hwnd, _taskbarCreated, 1, IntPtr.Zero);
         ChangeWindowMessageFilterEx(_hwnd, _showMessage, 1, IntPtr.Zero);
+        ChangeWindowMessageFilterEx(_hwnd, _exitMessage, 1, IntPtr.Zero);   // "KeyboardSwitcher.exe --exit" (installer)
     }
 
     private void LoadIcons()
@@ -242,6 +251,12 @@ internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWind
                     return IntPtr.Zero;
             }
             if (msg == _taskbarCreated && _taskbarCreated != 0) AddTrayIcon(); // the taskbar is ready / Explorer restarted
+            if (msg == _exitMessage && _exitMessage != 0)
+            {
+                Log.Write("Asked to exit (installer or --exit)");
+                Quit();
+                return IntPtr.Zero;
+            }
             if (msg == _showMessage && _showMessage != 0)
             {
                 // A second copy was started: make sure the icon is there and show the settings
@@ -282,6 +297,9 @@ internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWind
             }
         }
         AppendMenu(m, MF_SEPARATOR, UIntPtr.Zero, null);
+        AppendMenu(m, MF_STRING | (_settings.LearnFromCorrections ? MF_CHECKED : 0), (UIntPtr)CMD_LEARN_REC, L.T("menu.learn_rec", LearnLog.Count()));
+        AppendMenu(m, MF_STRING, (UIntPtr)CMD_LEARN, L.T("menu.learn"));
+        AppendMenu(m, MF_SEPARATOR, UIntPtr.Zero, null);
         AppendMenu(m, MF_STRING, (UIntPtr)CMD_SETTINGS, L.T("menu.settings"));
         AppendMenu(m, MF_STRING, (UIntPtr)CMD_LOG, L.T("menu.log"));
         AppendMenu(m, MF_STRING, (UIntPtr)CMD_ABOUT, L.T("menu.about"));
@@ -321,6 +339,8 @@ internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWind
                 else LoadModel();
                 break;
             case CMD_SETTINGS: OpenSettings(); break;
+            case CMD_LEARN_REC: SetLearning(!_settings.LearnFromCorrections); break;
+            case CMD_LEARN: LearnWindow.Open(this, _iconOn); break;
             case CMD_CANCEL_INSTALL: _installCts?.Cancel(); break;
             case CMD_LOG: if (File.Exists(Log.FilePath)) Open("notepad.exe", Log.FilePath); break;
             case CMD_ABOUT:
@@ -341,6 +361,7 @@ internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWind
         _assistant?.Close();
         _chat?.Close();
         _settingsWindow?.Close();
+        LearnWindow.Current?.Close();
         DestroyWindow(_hwnd);
     }
 
@@ -358,6 +379,9 @@ internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWind
         _monitor.SetExcludedApps(_settings.ExcludedApps);
         _monitor.Editors.Enabled = _settings.SkipCodeEditors;
         _monitor.SetNeverSwitch(_settings.NeverSwitch);
+        _monitor.SetUserWords(_settings.UserWords);
+        _monitor.Learning = _settings.LearnFromCorrections;
+        _monitor.LogSwitches = _settings.LearnLogSwitches;
         _monitor.SetPriority(_settings.EffectiveLayoutPriority);
         if (!first && _settingsWindow == null) RegisterHotkeys();
         UpdateIcon();
@@ -504,7 +528,7 @@ internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWind
         bool wasElevated = _settings.RunElevated;
         _settings = s;
         _settings.Save();
-        if (s.RunElevated == wasElevated)
+        if (s.RunElevated == wasElevated && autostart != IsAutostart())
             try { SetAutostart(autostart); } catch (Exception ex) { Log.Write("Autostart: " + ex.Message); }
         if (!ApplyElevation(wasElevated, s, autostart)) return true;
         if (modelChanged && !InstallRunning) { _ai.Unload(); _loadedModelDir = null; }
@@ -676,25 +700,31 @@ internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWind
         }
     }
 
-    /// <summary>Autostart: the registry Run entry, or - with admin rights - the Task Scheduler task at sign-in.</summary>
-    private bool IsAutostart()
+    // Autostart is always the registry Run entry, so the app is listed in Settings → Apps → Startup and in Task Manager,
+    // and can be turned off there. With "also in programs run as administrator" the copy started from there has no
+    // admin rights: it starts the elevated copy through the Task Scheduler task (no UAC prompt) and closes.
+    private const string StartupApprovedKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+
+    /// <summary>The Run entry exists and is not turned off in Windows' Startup apps.</summary>
+    private static bool IsAutostart()
     {
         using var k = Registry.CurrentUser.OpenSubKey(RunKey);
-        return k?.GetValue(AppName) is string || (_settings.RunElevated && Elevation.TaskAtLogon());
+        if (k?.GetValue(AppName) is not string) return false;
+        // Turned off in Settings → Apps → Startup: Windows keeps the entry and marks it (first byte odd = off)
+        using var a = Registry.CurrentUser.OpenSubKey(StartupApprovedKey);
+        return a?.GetValue(AppName) is not byte[] { Length: > 0 } flags || (flags[0] & 1) == 0;
     }
 
-    private void SetAutostart(bool on)
+    private static void SetAutostart(bool on)
     {
-        if (_settings.RunElevated && Elevation.IsElevated)
+        using (var k = Registry.CurrentUser.CreateSubKey(RunKey))
         {
-            // The task starts the app at sign-in with admin rights (the Run entry would start a second copy without them)
-            Elevation.CreateTask(atLogon: on);
-            RemoveAutostartEntry();
-            return;
+            if (on) k.SetValue(AppName, $"\"{Environment.ProcessPath}\"");
+            else k.DeleteValue(AppName, false);
         }
-        using var k = Registry.CurrentUser.CreateSubKey(RunKey);
-        if (on) k.SetValue(AppName, $"\"{Environment.ProcessPath}\"");
-        else k.DeleteValue(AppName, false);
+        // Turned on here: also clear "off" in Windows' Startup apps (no mark means on)
+        try { using var a = Registry.CurrentUser.OpenSubKey(StartupApprovedKey, true); a?.DeleteValue(AppName, false); }
+        catch (Exception ex) { Log.Write("Startup apps: " + ex.Message); }
     }
 
     internal static void RemoveAutostartEntry()
@@ -704,16 +734,29 @@ internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWind
     }
 
     /// <summary>
-    /// At start with admin rights: keep the task up to date (the exe may have moved) and move autostart into it.
+    /// At start: the Run entry points to this exe (it may have moved, e.g. into Program Files by the installer). With admin
+    /// rights: the task points to this exe too and has no sign-in trigger - versions 0.2-0.3 started the app from the
+    /// task at sign-in instead of the Run entry; that autostart is moved back into the Run entry.
     /// </summary>
-    private void SyncElevationTask()
+    private void SyncAutostart()
     {
-        if (!_settings.RunElevated || !Elevation.IsElevated) return;
-        using (var k = Registry.CurrentUser.OpenSubKey(RunKey))
+        try
         {
-            bool atLogon = k?.GetValue(AppName) is string || Elevation.TaskAtLogon();
-            if (Elevation.CreateTask(atLogon)) RemoveAutostartEntry();
+            using (var k = Registry.CurrentUser.OpenSubKey(RunKey, true))
+                if (k?.GetValue(AppName) is string path && !path.Trim('"').Equals(Environment.ProcessPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    k.SetValue(AppName, $"\"{Environment.ProcessPath}\"");
+                    Log.Write("Autostart entry updated: " + Environment.ProcessPath);
+                }
+            if (!_settings.RunElevated || !Elevation.IsElevated) return;
+            if (Elevation.TaskAtLogon())
+            {
+                Log.Write("Autostart moved from the Task Scheduler task to the Run entry");
+                SetAutostart(true);
+            }
+            Elevation.CreateTask(atLogon: false);
         }
+        catch (Exception ex) { Log.Write("Autostart sync: " + ex.Message); }
     }
 
     /// <summary>The "programs run as administrator" option was changed in settings.</summary>
@@ -724,10 +767,8 @@ internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWind
         var owner = _settingsWindow?.Hwnd ?? _hwnd;
         if (s.RunElevated)
         {
-            if (Elevation.IsElevated) { Elevation.CreateTask(autostart); RemoveAutostartEntry(); return true; }
-            // Autostart as chosen now: the elevated copy moves it into the task
-            using (var k = Registry.CurrentUser.CreateSubKey(RunKey))
-                if (autostart) k.SetValue(AppName, $"\"{Environment.ProcessPath}\""); else k.DeleteValue(AppName, false);
+            SetAutostart(autostart);
+            if (Elevation.IsElevated) { Elevation.CreateTask(atLogon: false); return true; }
             if (MessageBox(owner, L.T("msg.elevate_restart"), AppName, 0x21 /* OK/Cancel, question */) != 1)
             {
                 s.RunElevated = false;
@@ -744,10 +785,9 @@ internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWind
             MessageBox(owner, L.T("msg.elevate_declined"), AppName, 0x30);
             return true;
         }
-        // Turned off: delete the task, autostart back to the registry, restart without admin rights
+        // Turned off: delete the task and restart without admin rights (autostart stays the Run entry)
         Elevation.DeleteTask();
-        using (var k = Registry.CurrentUser.CreateSubKey(RunKey))
-            if (autostart) k.SetValue(AppName, $"\"{Environment.ProcessPath}\"");
+        SetAutostart(autostart);
         if (Elevation.IsElevated)
         {
             MessageBox(owner, L.T("msg.unelevate_restart"), AppName, 0x40);
@@ -795,6 +835,11 @@ internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWind
         var from = Layouts.GuessLang(text);
         var to = _monitor.BestTextTarget(text, from);
         var converted = Layouts.ConvertText(text, from, to);
+        if (_settings.LearnFromCorrections && text.Trim().Length > 0 && text.Length <= 200)
+        {
+            LearnLog.Add(new LearnEvent(DateTime.Now, "selection", text.Trim(), converted.Trim(), UserWord.Code(from), UserWord.Code(to)));
+            LearnWindow.Current?.Refresh();
+        }
         _monitor.ResetWord();
         Input.PasteText(converted, prev);
         Input.SwitchLayout(to);
@@ -980,6 +1025,57 @@ internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWind
     }
 
     public void ChatClosed() => _chat = null;
+
+    // ------------------------------------------------------------------ learning from corrections
+
+    public void SetLearning(bool on)
+    {
+        _settings.LearnFromCorrections = on;
+        _monitor.Learning = on;
+        _settings.Save();
+        Log.Write("Learning from corrections " + (on ? "on" : "off"));
+        if (on) Notify(AppName, L.T("note.learn_on"));
+    }
+
+    public void SetLogSwitches(bool on)
+    {
+        _settings.LearnLogSwitches = on;
+        _monitor.LogSwitches = on;
+        _settings.Save();
+        Log.Write("Recording of automatic switches " + (on ? "on" : "off"));
+    }
+
+    public void ChangeRules(IReadOnlyList<LearnRule> add, IReadOnlyList<LearnRule> remove)
+    {
+        LearnAnalysis.Apply(add, _settings);
+        foreach (var r in remove)
+        {
+            if (r.Type == "always") _settings.UserWords.RemoveAll(w => UserWord.TryParse(w, out var l, out var x) && UserWord.Code(l) == r.Lang && x.Equals(r.Word, StringComparison.OrdinalIgnoreCase));
+            else if (r.Type == "never") _settings.NeverSwitch.RemoveAll(w => w.Equals(r.Word, StringComparison.OrdinalIgnoreCase));
+        }
+        _settings.Save();
+        _monitor.SetNeverSwitch(_settings.NeverSwitch);
+        _monitor.SetUserWords(_settings.UserWords);
+        Log.Write($"Learning: {add.Count} rules added, {remove.Count} removed");
+    }
+
+    public (string Title, bool Network) LearnModel => (ModelTitle(_settings.AiModel), NetModels.IsNet(_settings.AiModel));
+
+    public void AskModel(string system, Func<int, string> user, Action<string?, string?> done)
+    {
+        if (InstallRunning) { done(null, L.T("err.still_installing", _installStatus)); return; }
+        if (!_settings.AiEnabled || (_ai.Status != AiCorrector.State.Ready && !AiPlatform.Installed(_settings)))
+        {
+            done(null, L.T("err.not_installed"));
+            return;
+        }
+        if (AiBusy) { done(null, L.T("note.busy")); return; }
+        var job = new AiJob(new AssistantTask(AiAction.Explain), "learning", null, 0, IntPtr.Zero, ToWindow: true,
+            Work: ai => ai.Ask(system, user(ai.PromptBudget)), Done: done);
+        if (_ai.Status == AiCorrector.State.Ready) { Execute(job); return; }
+        _pending = job;
+        if (_ai.Status != AiCorrector.State.Loading) LoadModel();
+    }
 
     // ------------------------------------------------------------------ model choice in the windows, network models
 

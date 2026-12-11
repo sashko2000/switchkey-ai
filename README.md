@@ -30,8 +30,14 @@ Typed text is never stored. Text leaves the computer only if you choose a networ
 
 ## Download
 
-Get `KeyboardSwitcher-<version>-win-x64.exe` from [Releases](../../releases) and run it - no installation, no .NET
-needed (Windows 10/11, x64). The tray icon «Aя» appears next to the clock; everything else is in its menu.
+From [Releases](../../releases) (Windows 10/11, x64, no .NET needed):
+
+- **`KeyboardSwitcher-<version>-win-x64.msi`** - the installer: installs into `Program Files`, adds a Start menu
+  shortcut, starts the app, and later versions upgrade it in place. Uninstall in *Settings → Apps*.
+- or **`KeyboardSwitcher-<version>-win-x64.exe`** - a single file, no installation: just run it.
+
+The tray icon «Aя» appears next to the clock; everything else is in its menu. *Start when signing in to Windows* is
+in *Settings*; the app is then listed in Windows' *Settings → Apps → Startup*, where it can be turned off too.
 
 The model features are off until you turn them on in *Settings*; the app then shows what it will download and how much.
 
@@ -72,12 +78,25 @@ and Hindi (the Windows language by default).
   UI Automation makes them build a heavy accessibility tree and Visual Studio could hang. For VS Code, add `Code.exe`
   to the excluded programs instead. *Settings → Not in the Visual Studio code editor* turns it off.
 - **Excluded programs:** password managers and remote desktop are excluded by default; add more in *Settings*.
-- Undoing a fix with Ctrl+Alt+Z remembers the word, so it is not fixed again.
+- Undoing a fix with Ctrl+Alt+Z - or erasing (also selecting) the fixed word and typing it again in the original layout - remembers
+  the word, so it is not fixed again.
+- **One-letter words after an English name:** in a Russian/Ukrainian sentence a single letter after an English word
+  goes back to Cyrillic (`у меня AMD b Intel` → `у меня AMD и Intel`). It applies only right after Cyrillic text and
+  to lower-case letters, so `Plan B` and lists like `a b c` stay.
+- **Learning from corrections** (tray menu → *Learning: record my corrections*): while it is on, the app writes down
+  what you fix - a word erased with Backspace / Ctrl+Backspace (or selected with the mouse or Shift+arrows and
+  erased or typed over) and typed again with the same keys in another layout, words converted with Ctrl+Alt+Z, converted selections - to
+  `%APPDATA%\KeyboardSwitcher\learning.jsonl` (on this computer only). *Learning: analysis and rules* shows rules
+  found in the journal ("always switch to `kubectl`", "never switch `ok`"); *Ask the model* lets the current model
+  suggest more (with a network model the journal is sent to the provider, after a confirmation). Apply the rules you
+  choose; *My rules* lists the learned ones and removes them. *Also record every automatic switch* adds each automatic
+  switch with the detector's reason (kind `auto`) - to measure accuracy for a while; clear the journal afterwards.
 - **Programs run as administrator** (e.g. Visual Studio started "as administrator"): Windows doesn't pass their
   keystrokes to normal programs. Turn on *Also work in programs run as administrator*: KeyboardSwitcher restarts with
-  admin rights (one UAC prompt) and creates the Task Scheduler task "KeyboardSwitcher (administrator)", which starts
-  it elevated without prompts (at sign-in, if autostart is on). Turning the option off deletes the task and restarts
-  the app without admin rights. Note: with this option, llama.cpp and the other model engines also run elevated.
+  admin rights (one UAC prompt) and creates the Task Scheduler task "KeyboardSwitcher (administrator)". From then on a
+  normal start (Start menu, or autostart at sign-in) runs that task and the app gets admin rights without prompts.
+  Autostart itself stays a normal Startup app. Turning the option off deletes the task and restarts the app without
+  admin rights. Note: with this option, llama.cpp and the other model engines also run elevated.
 
 ## Language model
 
@@ -184,8 +203,9 @@ them local); its pricing and data policy apply.
 | Chats | `%LOCALAPPDATA%\KeyboardSwitcher\chats` |
 | Engines and models | `%LOCALAPPDATA%\KeyboardSwitcher` |
 
-To remove everything: run `KeyboardSwitcher.exe --uninstall` (deletes the Task Scheduler task and the autostart entry;
-Windows may ask for confirmation), then delete these folders.
+To remove everything: uninstall the app in *Settings → Apps* (if installed with the MSI), or run
+`KeyboardSwitcher.exe --uninstall` (deletes the Task Scheduler task and the autostart entry; Windows may ask for
+confirmation); then delete these folders.
 
 ## Limitations
 
@@ -203,11 +223,12 @@ Windows may ask for confirmation), then delete these folders.
 
 ## Building and tests
 
-- Visual Studio 2022 / Rider: open `KeyboardSwitcher.sln`.
+- Visual Studio 2022 / Rider: open `KeyboardSwitcher.slnx` (Visual Studio 2022 17.13 or newer).
 - Or install the .NET 10 SDK (`winget install Microsoft.DotNet.SDK.10`) and run `build.bat` → `dist\KeyboardSwitcher`
-  (a single self-contained `KeyboardSwitcher.exe`). `build_zip.bat` also creates `dist\KeyboardSwitcher.zip`;
+  (a single self-contained `KeyboardSwitcher.exe`). `build_zip.bat` also creates `dist\KeyboardSwitcher.zip`,
+  `build_msi.bat` the installer `dist\KeyboardSwitcher-<version>-win-x64.msi` (WiX 7 from NuGet, `installer\`);
   `run.bat` starts the built app.
-- Releases: pushing a tag `v*` builds the exe and zip and publishes a GitHub release.
+- Releases: pushing a tag `v*` builds the exe, zip and MSI and publishes a GitHub release.
 
 | Tests | What they check | Where |
 |---|---|---|

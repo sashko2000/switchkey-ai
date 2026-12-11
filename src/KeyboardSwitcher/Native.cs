@@ -110,6 +110,9 @@ internal static unsafe class Native
 
     /// <summary>Sent by a second copy of the app: show the tray icon and the settings of the running one.</summary>
     public const string ShowMessageName = "KeyboardSwitcher-Show-7f3c2a";
+
+    /// <summary>Sent by "KeyboardSwitcher.exe --exit" (the installer before replacing files): close the running copy.</summary>
+    public const string ExitMessageName = "KeyboardSwitcher-Exit-7f3c2a";
     [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint mods, uint vk);
     [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
     [DllImport("user32.dll")] public static extern IntPtr CreatePopupMenu();

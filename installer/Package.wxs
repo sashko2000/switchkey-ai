@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  KeyboardSwitcher installer (MSI, per machine, x64).
+
+  Installs the published app (KeyboardSwitcher.exe and the licenses) to %ProgramFiles%\KeyboardSwitcher, adds a Start
+  menu shortcut and starts the app. A newer MSI upgrades in place. Settings (%AppData%\KeyboardSwitcher), models, engines,
+  chats and the log (%LocalAppData%\KeyboardSwitcher) are the user's: they are kept on upgrade and on uninstall.
+
+  Autostart ("Start when signing in to Windows") is the user's choice in the app's settings: the app writes the registry
+  Run entry itself. Uninstalling removes that entry and the Task Scheduler task of the option "Also work in programs run
+  as administrator".
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="KeyboardSwitcher"
+           Manufacturer="Oleksandr Postoliuk"
+           Version="$(var.Version)"
+           UpgradeCode="A4A1CEC0-973E-43B7-A64A-B745402AA6D7"
+           Scope="perMachine"
+           Compressed="yes">
+
+    <SummaryInformation Description="Keyboard layout auto-fix and a language model for selected text" />
+
+    <!-- A newer version replaces the installed one; an older MSI refuses to run over a newer installation.
+         Another build of the same version replaces it too. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of KeyboardSwitcher is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- The icon in Settings → Apps (the Start menu shortcut takes the icon of the exe itself). -->
+    <Icon Id="AppIcon.ico" SourceFile="..\src\KeyboardSwitcher\Icons\app.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/sashko2000/switchkey-ai" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/sashko2000/switchkey-ai/issues" />
+    <!-- Replace every file, whatever its version. -->
+    <Property Id="REINSTALLMODE" Value="amus" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="KeyboardSwitcher" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="System64Folder" />
+
+    <Feature Id="Main" Title="KeyboardSwitcher">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+
+    <!-- Everything from the published folder (the exe and licenses\). -->
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Files Include="$(var.AppDir)\**" />
+    </ComponentGroup>
+
+    <Component Id="StartMenuShortcut" Directory="ProgramMenuFolder">
+      <Shortcut Id="AppShortcut" Name="KeyboardSwitcher"
+                Description="Keyboard layout auto-fix and a language model for selected text"
+                Target="[INSTALLFOLDER]KeyboardSwitcher.exe" WorkingDirectory="INSTALLFOLDER" />
+      <RegistryValue Root="HKCU" Key="Software\KeyboardSwitcher" Name="Installed" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <!-- First of all, before Windows Installer checks which files are in use: the installed app closes itself (also a
+         copy with admin rights: the message is let through). On a first installation the exe is not there yet: ignored. -->
+    <CustomAction Id="ExitApp" Directory="System64Folder"
+                  ExeCommand="&quot;[INSTALLFOLDER]KeyboardSwitcher.exe&quot; --exit"
+                  Execute="immediate" Impersonate="yes" Return="ignore" />
+
+    <!-- The same with administrator rights, in case the step above could not do it (an older version without the exit command,
+         or a copy started from another folder): close every KeyboardSwitcher. Its model servers (llama-server,
+         ryzenai-server) close with it. Deferred and not impersonated: runs as LocalSystem, invisibly. -->
+    <CustomAction Id="CloseApp" Directory="System64Folder"
+                  ExeCommand="&quot;[System64Folder]taskkill.exe&quot; /F /IM KeyboardSwitcher.exe"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+
+    <!-- Uninstalling for good (not upgrading): delete the Task Scheduler task (admin rights needed - as LocalSystem) and
+         the user's "start with Windows" entry. -->
+    <CustomAction Id="RemoveTask" Directory="System64Folder"
+                  ExeCommand="&quot;[System64Folder]schtasks.exe&quot; /Delete /TN &quot;KeyboardSwitcher (administrator)&quot; /F"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+    <CustomAction Id="RemoveAutoStart" Directory="System64Folder"
+                  ExeCommand="&quot;[System64Folder]reg.exe&quot; delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v KeyboardSwitcher /f"
+                  Execute="immediate" Impersonate="yes" Return="ignore" />
+
+    <!-- At the very end, as the user who started the installer: start the app. -->
+    <CustomAction Id="StartApp" Directory="System64Folder"
+                  ExeCommand="&quot;[INSTALLFOLDER]KeyboardSwitcher.exe&quot;"
+                  Execute="immediate" Impersonate="yes" Return="asyncNoWait" />
+
+    <InstallExecuteSequence>
+      <Custom Action="ExitApp" Before="InstallValidate" />
+      <Custom Action="CloseApp" After="InstallInitialize" />
+      <Custom Action="RemoveTask" After="CloseApp" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="RemoveAutoStart" After="InstallFinalize" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="StartApp" After="RemoveAutoStart" Condition="NOT REMOVE" />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>

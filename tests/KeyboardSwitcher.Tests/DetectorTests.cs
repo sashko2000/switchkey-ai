@@ -128,6 +128,113 @@ public class DetectorTests
         else { Assert.IsTrue(r, $"'{ch}' not switched"); Assert.AreEqual(Enum.Parse<Lang>(expect), target); }
     }
 
+    /// <summary>"у меня AMD b Intel": after an English word in a Cyrillic sentence the letter goes back to Russian/Ukrainian.</summary>
+    [DataTestMethod]
+    [DataRow("b", "Ru", "Ru", "и")] [DataRow("d", "Ru", "Ru", "в")] [DataRow("c", "Ru", "Ru", "с")] [DataRow("z", "Ru", "Ru", "я")]
+    [DataRow("s", "Uk", "Uk", "і")] [DataRow("p", "Uk", "Uk", "з")]
+    [DataRow("a", "Ru", null, null)]      // English "a" stays
+    [DataRow("i", "Ru", null, null)]      // English "I" stays
+    [DataRow("B", "Ru", null, null)]      // "Plan B"
+    [DataRow("x", "Ru", null, null)]      // not a Russian one-letter word
+    [DataRow(",", "Ru", null, null)]      // "," is not a letter in English, although it is "б"
+    [DataRow("b", null, null, null)]      // no Cyrillic context - English text
+    public void SingleLetterInCyrillicContext(string ch, string? context, string? expectLang, string? expectText)
+    {
+        var k = Layouts.KeysFor(ch, Lang.En)![0];
+        Lang? c = context == null ? null : Enum.Parse<Lang>(context);
+        bool r = _det.ShouldSwitchSingle(k, Lang.En, Lang.En, All3, out var target, out var conv, c);
+        if (expectLang == null) Assert.IsFalse(r, $"'{ch}' -> {conv} {target}");
+        else
+        {
+            Assert.IsTrue(r, $"'{ch}' not switched");
+            Assert.AreEqual(Enum.Parse<Lang>(expectLang), target);
+            Assert.AreEqual(expectText, conv);
+        }
+    }
+
+    [TestMethod]
+    public void SingleLetterContextNeedsSameLanguagePreviousWord()
+    {
+        // The previous word was Russian - the usual rule decides; no previous word - nothing
+        var b = Layouts.KeysFor("b", Lang.En)![0];
+        Assert.IsTrue(_det.ShouldSwitchSingle(b, Lang.En, Lang.Ru, All3, out var t, out _, Lang.Uk));
+        Assert.AreEqual(Lang.Ru, t);
+        Assert.IsFalse(_det.ShouldSwitchSingle(b, Lang.En, null, All3, out _, out _, Lang.Ru));
+        // Russian is not installed
+        Assert.IsFalse(_det.ShouldSwitchSingle(b, Lang.En, Lang.En, new[] { Lang.En, Lang.Uk }, out _, out _, Lang.Ru));
+    }
+
+    /// <summary>Cases from the learning journal (11.12.2026).</summary>
+    [DataTestMethod]
+    [DataRow("gjghj,jdfnm&", "En", null, null, "Ru", "попробовать?")]   // "?" is Shift+7 in the Russian layout
+    [DataRow("Rfr&", "En", null, null, "Ru", "Как?")]
+    [DataRow("Ghbdtn!", "En", null, null, "Ru", "Привет!")]
+    [DataRow("5rf", "En", null, null, null, null)]                       // a digit inside stays
+    [DataRow("с№", "Ru", null, null, "En", "c#")]                        // technical terms still work
+    [DataRow("нугет", "Ru", null, null, null, null)]                     // not Hindi without Hindi around
+    [DataRow("фззыускуе", "Ru", null, null, "En", "appsecret")]          // not the Ukrainian "фззіускуе"
+    [DataRow("клавыатура", "Ru", null, null, "Uk", "клавіатура")]
+    [DataRow("ьв", "Ru", null, null, "En", "md")]                        // no Russian word starts with "ь"
+    [DataRow("ot", "En", null, "En", null, null)]                        // "It is ot": inside an English sentence
+    [DataRow("ns", "En", null, null, "Ru", "ты")]                        // ...but on its own it is "ты"
+    [DataRow("tot", "En", "Ru", null, "Ru", "еще")]                      // a Russian sentence: "еще"
+    [DataRow("tot", "En", null, null, null, null)]
+    public void JournalCases(string text, string typedIn, string? preferred, string? run, string? expectLang, string? expectText)
+    {
+        var t = Enum.Parse<Lang>(typedIn);
+        var keys = Layouts.KeysFor(text, t)!;
+        Lang? p = preferred == null ? null : Enum.Parse<Lang>(preferred);
+        Lang? r = run == null ? null : Enum.Parse<Lang>(run);
+        bool ok = _det.ShouldSwitch(keys, t, All4, out var target, out var conv, out var why, p, r);
+        if (expectLang == null) Assert.IsFalse(ok, $"{text} -> {conv} ({why})");
+        else
+        {
+            Assert.IsTrue(ok, $"{text} not switched ({why})");
+            Assert.AreEqual(Enum.Parse<Lang>(expectLang), target, why);
+            Assert.AreEqual(expectText, conv);
+        }
+    }
+
+    /// <summary>The English "." and "," keys at the end of a Russian word: "документыю" is "документы.".</summary>
+    [DataTestMethod]
+    [DataRow("документыю", "Ru", "документы.")]
+    [DataRow("приветб", "Ru", "привет,")]
+    [DataRow("делаю", "Ru", null)]          // a word that ends with "ю"
+    [DataRow("знаю", "Ru", null)]
+    [DataRow("хлеб", "Ru", null)]
+    [DataRow("абвгдю", "Ru", null)]         // nothing known without the last letter either
+    [DataRow("hello.", "En", null)]         // English: "." is a period anyway
+    public void TrailingPunctuation(string text, string lang, string? expected)
+    {
+        var l = Enum.Parse<Lang>(lang);
+        bool ok = _det.FixTrailingPunctuation(Layouts.KeysFor(text, l)!, l, out var fixedText);
+        if (expected == null) Assert.IsFalse(ok, fixedText);
+        else { Assert.IsTrue(ok, text); Assert.AreEqual(expected, fixedText); }
+    }
+
+    [TestMethod]
+    public void UserWordsAreSwitched()
+    {
+        var det = new LayoutDetector(Head("en.txt", 5000), Head("ru.txt", 5000), Head("uk.txt", 5000), Head("hi.txt", 100), new StringReader(""));
+        // An unknown short word: not switched by itself
+        var keys = Layouts.KeysFor("ыйдф", Lang.Ru)!;   // "sqla" in the Russian layout
+        Assert.IsFalse(det.ShouldSwitch(keys, Lang.Ru, All3, out _, out _, out _));
+        det.SetUserWords(new[] { "en:sqla", "bad", "xx:word", "ru:я" });
+        Assert.IsTrue(det.ShouldSwitch(keys, Lang.Ru, All3, out var target, out var conv, out var why), why);
+        Assert.AreEqual(Lang.En, target);
+        Assert.AreEqual("sqla", conv);
+        Assert.IsTrue(det.IsUserWord("SQLA", Lang.En));
+        Assert.AreEqual(LayoutDetector.TechRank, det.Rank("sqla", Lang.En));
+        // Typed as is - stays
+        Assert.IsFalse(det.ShouldSwitch(Layouts.KeysFor("sqla", Lang.En)!, Lang.En, All3, out _, out _, out _));
+        // The never list wins
+        det.SetNeverSwitch(new[] { "sqla" });
+        Assert.IsFalse(det.ShouldSwitch(keys, Lang.Ru, All3, out _, out _, out _));
+        det.SetNeverSwitch(Array.Empty<string>());
+        det.SetUserWords(Array.Empty<string>());
+        Assert.IsFalse(det.ShouldSwitch(keys, Lang.Ru, All3, out _, out _, out _));
+    }
+
     [DataTestMethod]
     [DataRow("ghbdtn? rfr ltkf&", "En", "Ru", "привет, как дела?")]
     [DataRow("ghbdsn? zr cghfdb&", "En", "Uk", "привіт, як справи?")]

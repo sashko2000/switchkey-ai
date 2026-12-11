@@ -99,6 +99,21 @@ public sealed class Settings
         "https", "http", "www", "localhost"
     };
 
+    /// <summary>
+    /// Learning: record the user's corrections (undone switches, words converted by hand) to learning.jsonl, so that
+    /// they can be analysed later (also with the model) and turned into rules. Off by default: the journal holds words.
+    /// </summary>
+    public bool LearnFromCorrections { get; set; } = false;
+
+    /// <summary>
+    /// With learning on, also record every automatic switch (with the detector's reason) - to check how accurate the
+    /// switching is. Writes much more of the typed text; meant to be turned on for a while and then cleared.
+    /// </summary>
+    public bool LearnLogSwitches { get; set; } = false;
+
+    /// <summary>The user's own words ("ru:слово", "en:word"): always switched to when they come out in another layout.</summary>
+    public List<string> UserWords { get; set; } = new();
+
     // ---------------------------------------------------------------------------------
 
     private static readonly JsonSerializerOptions JsonOpts = new()

@@ -76,6 +76,19 @@ public sealed class LayoutDetector
     }
 
     public void AddNeverSwitch(string word) => _never.Add(word);
+
+    /// <summary>The user's own words (learned from corrections): always switched to when typed in another layout.</summary>
+    private readonly HashSet<string>[] _user = { new(StringComparer.Ordinal), new(StringComparer.Ordinal), new(StringComparer.Ordinal), new(StringComparer.Ordinal) };
+
+    /// <summary>Words as "ru:слово", "en:word" (see Settings.UserWords).</summary>
+    public void SetUserWords(IEnumerable<string> words)
+    {
+        foreach (var h in _user) h.Clear();
+        foreach (var e in words)
+            if (UserWord.TryParse(e, out var lang, out var w)) _user[(int)lang].Add(Normalize(w));
+    }
+
+    public bool IsUserWord(string word, Lang lang) => _user[(int)lang].Contains(Normalize(word));
     public bool IsNeverSwitch(string word) => _never.Contains(word);
 
     private static Dictionary<string, int> LoadRanks(TextReader r, out List<(string w, long c)> words)
@@ -111,7 +124,7 @@ public sealed class LayoutDetector
         if (_rank[(int)lang].TryGetValue(w, out int r)) return r;
         // The Ukrainian dictionary has no words with an apostrophe (п'ять) - check without it
         if (lang == Lang.Uk && w.Contains('\'') && _rank[(int)lang].TryGetValue(w.Replace("'", ""), out r)) return r;
-        return 0;
+        return _user[(int)lang].Contains(w) ? TechRank : 0;
     }
 
     public double Score(string word, Lang lang) => _model[(int)lang].Score(Normalize(word).Replace("'", ""));
@@ -127,18 +140,49 @@ public sealed class LayoutDetector
     /// <summary>
     /// Single letter: switch only to the language of the previous word, if it is a word there and not in the current layout
     /// (otherwise "x", "c" in formulas and code would break).
+    /// cyrillicContext - a Cyrillic language written a moment ago (passed when the sentence was Russian/Ukrainian and
+    /// the previous English word was a name or term, "у меня AMD b Intel"): a lowercase English letter that is a
+    /// Cyrillic one-letter word ("b" - "и") then goes back to that language.
     /// </summary>
     public bool ShouldSwitchSingle(KeyStroke k, Lang current, Lang? previousWordLang, IReadOnlyCollection<Lang> candidates,
-        out Lang target, out string converted)
+        out Lang target, out string converted, Lang? cyrillicContext = null)
     {
         target = current;
         converted = "";
-        if (previousWordLang is not Lang prev || prev == current || !candidates.Contains(prev)) return false;
-        converted = Layouts.CharFor(k, prev).ToString();
         string typed = Layouts.CharFor(k, current).ToString();
+        Lang want;
+        if (previousWordLang is Lang prev && prev != current) want = prev;
+        else if (previousWordLang == current && current == Lang.En && cyrillicContext is Lang c && c is Lang.Ru or Lang.Uk
+                 && Layouts.IsLetter(typed[0], current) && !char.IsUpper(typed[0]))   // "Plan B" stays
+            want = c;
+        else return false;
+        if (!candidates.Contains(want)) return false;
+        converted = Layouts.CharFor(k, want).ToString();
         if (converted == typed || _never.Contains(converted) || _never.Contains(typed)) return false;
-        if (!IsSingleLetterWord(k, prev) || IsSingleLetterWord(k, current)) return false;
-        target = prev;
+        if (!IsSingleLetterWord(k, want) || IsSingleLetterWord(k, current)) return false;
+        target = want;
+        return true;
+    }
+
+    // ------------------------------------------------------------------ punctuation in the Cyrillic layouts
+
+    /// <summary>
+    /// A word ending with the key that is "." or "," in English but "ю" or "б" in Russian/Ukrainian: "документыю" -
+    /// "документы." (the period typed where it is in the English layout). Only when the word is unknown and the word
+    /// without the last letter is known. text - the word with the punctuation, in the same layout.
+    /// </summary>
+    public bool FixTrailingPunctuation(IReadOnlyList<KeyStroke> keys, Lang lang, out string text)
+    {
+        text = "";
+        if (lang is not (Lang.Ru or Lang.Uk) || keys.Count < 3) return false;
+        var last = keys[^1];
+        char mark = last.Vk == Layouts.VK_OEM_PERIOD ? '.' : last.Vk == Layouts.VK_OEM_COMMA ? ',' : '\0';
+        if (mark == '\0' || last.Shift) return false;
+        string full = Layouts.TextFor(keys, lang);
+        string stem = full[..^1];
+        if (stem.Any(c => !Layouts.IsLetter(c, lang) && c != '-' && c != '\'')) return false;
+        if (_never.Contains(full) || IsUserWord(full, lang) || Rank(full, lang) > 0 || Rank(stem, lang) == 0) return false;
+        text = stem + mark;
         return true;
     }
 
@@ -147,7 +191,7 @@ public sealed class LayoutDetector
     /// <summary>Whether a word typed in the current layout should be switched to one of the candidate layouts.</summary>
     /// <param name="preferred">The language being written now (by previous words): wins when options are nearly equal.</param>
     public bool ShouldSwitch(IReadOnlyList<KeyStroke> keys, Lang current, IReadOnlyCollection<Lang> candidates,
-        out Lang target, out string converted, out string reason, Lang? preferred = null)
+        out Lang target, out string converted, out string reason, Lang? preferred = null, Lang? run = null)
     {
         target = current;
         converted = "";
@@ -159,7 +203,7 @@ public sealed class LayoutDetector
         foreach (var other in candidates)
         {
             if (other == current) continue;
-            if (Evaluate(keys, current, other, out var conv, out var why, out double strength, other == preferred))
+            if (Evaluate(keys, current, other, out var conv, out var why, out double strength, other == preferred, run == current))
             {
                 if (other == preferred) strength += 5; // a small bonus for the language currently being written
                 ok.Add((other, conv));
@@ -206,8 +250,9 @@ public sealed class LayoutDetector
     }
 
     /// <summary>Compare the current layout with one other. strength - how confident (to choose the best).</summary>
+    /// <param name="inRun">The last words were real words of the current language ("It is ot"): a short word stays.</param>
     private bool Evaluate(IReadOnlyList<KeyStroke> keys, Lang current, Lang other, out string converted, out string reason, out double strength,
-        bool otherIsPreferred = false)
+        bool otherIsPreferred = false, bool inRun = false)
     {
         strength = 0;
         converted = "";
@@ -218,6 +263,12 @@ public sealed class LayoutDetector
         converted = alt;
         if (alt == typed) { reason = "same"; return false; }   // Russian and Ukrainian often give the same result
 
+        // The user's own word (learned from corrections) - unless the typed text is the user's word too
+        if (_user[(int)other].Count > 0 && (_user[(int)other].Contains(Normalize(alt)) || _user[(int)other].Contains(Normalize(Core(alt, other))))
+            && !_user[(int)current].Contains(Normalize(Core(typed, current))) && !_never.Contains(typed) && !_never.Contains(alt))
+        { strength = 950; reason = "user-word"; return true; }
+        if (_user[(int)current].Count > 0 && _user[(int)current].Contains(Normalize(Core(typed, current)))) { reason = "user-typed"; return false; }
+
         // Words with digits or symbols ("esp32", "k8s", "c#", "c++", ".net", "node.js"): dictionaries and letter
         // statistics don't help, so only the known technical terms are switched; anything else with digits ("5ка", "2й")
         // is left alone
@@ -225,7 +276,18 @@ public sealed class LayoutDetector
                         && !_never.Contains(typed) && !_never.Contains(alt);
         // (= is the Hindi letter ृ, so with Hindi it is a normal letter key)
         bool hindiPair = current == Lang.Hi || other == Lang.Hi;
-        if (keys.Any(k => Layouts.IsDigitKey(k.Vk) || (!hindiPair && Layouts.IsSymbolKey(k.Vk))) || (techWord && alt.Any(c => c == '.')))
+        // Shift+digit at the edges is punctuation, not part of the word: "gjghj,jdfnm&" is "попробовать?"
+        int a = 0, b = keys.Count;
+        bool EdgePunct(KeyStroke k) => Layouts.IsSymbolKey(k.Vk) && !hindiPair
+            && Layouts.CharFor(k, current) is var c1 && !char.IsLetterOrDigit(c1)
+            && Layouts.CharFor(k, other) is var c2 && !char.IsLetterOrDigit(c2);
+        while (a < b && EdgePunct(keys[a])) a++;
+        while (b > a && EdgePunct(keys[b - 1])) b--;
+        bool symbolsInside = false;
+        for (int i = a; i < b; i++)
+            if (Layouts.IsDigitKey(keys[i].Vk) || (!hindiPair && Layouts.IsSymbolKey(keys[i].Vk))) { symbolsInside = true; break; }
+        bool anySymbol = keys.Any(k => Layouts.IsDigitKey(k.Vk) || (!hindiPair && Layouts.IsSymbolKey(k.Vk)));
+        if ((anySymbol && (techWord || symbolsInside || b == a)) || (techWord && alt.Any(c => c == '.')))
         {
             strength = techWord ? 900 : 0;
             reason = techWord ? "tech-symbols" : "symbols";
@@ -277,7 +339,9 @@ public sealed class LayoutDetector
         int altRank = Rank(coreAlt, other);
 
         // Typed in the Russian layout something impossible in Russian, while in Ukrainian it is a normal word
-        if (current == Lang.Ru && other == Lang.Uk && RuImpossible(coreTyped) && typedRank == 0)
+        // (only to a known or a plausible Ukrainian word: "гщыуе" is not Ukrainian, "клавыатура" is)
+        if (current == Lang.Ru && other == Lang.Uk && RuImpossible(coreTyped) && typedRank == 0
+            && (altRank > 0 || Score(coreAlt, other) > -3.5))
         {
             strength = altRank > 0 ? 1000 - 50 * Math.Log(altRank) : 500;
             reason = "ru-impossible-typed";
@@ -293,8 +357,12 @@ public sealed class LayoutDetector
             {
                 // Both words are known: switch only short ones where the other word is very frequent ("lf" -> "да")
                 // (not for Hindi: short two-character words there coincide with English ones too often)
-                if (!hindi && coreAlt.Length == 2 && alt.Length == 2 && altRank <= 150 && typedRank > 2000)
+                // (not in the middle of an English sentence: "It is ot" stays)
+                if (!hindi && !inRun && coreAlt.Length == 2 && alt.Length == 2 && altRank <= 150 && typedRank > 2000)
                 { reason = $"alt-much-more-frequent({altRank}<{typedRank})"; return true; }
+                // A Russian/Ukrainian sentence, and this word is one of the most frequent there ("tot" -> "еще")
+                if (!hindi && otherIsPreferred && altRank <= 100 && typedRank > 10000)
+                { reason = $"alt-preferred({altRank}<{typedRank})"; return true; }
                 // The previous word was Hindi, and this word is much more frequent in Hindi ("Eh" -> "आप")
                 if (hindi && otherIsPreferred && altRank <= 500 && altRank * 20 < typedRank)
                 { reason = $"alt-preferred({altRank}<{typedRank})"; return true; }
@@ -316,6 +384,10 @@ public sealed class LayoutDetector
         // Both words are unknown: compare the plausibility of letter combinations
         if (coreAlt.Length >= 5 || (punctInside && coreAlt.Length >= 3))
         {
+            // Russian and Ukrainian letter statistics are too close: only known words go between them
+            if ((current is Lang.Ru or Lang.Uk) && (other is Lang.Ru or Lang.Uk)) { reason = "cyr-unknown"; return false; }
+            // Hindi from a Cyrillic layout only while Hindi is being written ("нугет" is not Hindi)
+            if (other == Lang.Hi && current != Lang.En && !otherIsPreferred) { reason = "hi-no-context"; return false; }
             double sTyped = coreTyped.Length > 0 ? Score(coreTyped, current) : -10;
             double sAlt = Score(coreAlt, other);
             double diff = sAlt - sTyped;
@@ -333,6 +405,7 @@ public sealed class LayoutDetector
         for (int i = 0; i + 1 < s.Length; i++)
         {
             char a = char.ToLowerInvariant(s[i]), b = char.ToLowerInvariant(s[i + 1]);
+            if (i == 0 && "ьъ".IndexOf(a) >= 0) return true;          // "ьв" = "md"
             if (a == 'ё' && "яюеиёэ".IndexOf(b) >= 0) return true;   // "памёять" = "пам'ять"
             if (a == 'ы' && "аоуяюэ".IndexOf(b) >= 0) return true;   // "клавыатура" = "клавіатура"
         }

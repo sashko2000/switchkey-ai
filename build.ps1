@@ -1,6 +1,7 @@
-﻿# Builds KeyboardSwitcher into dist\KeyboardSwitcher. -Zip also creates an archive for distribution.
+﻿# Builds KeyboardSwitcher into dist\KeyboardSwitcher. -Zip also creates an archive, -Msi the installer
+# (dist\KeyboardSwitcher-<version>-win-x64.msi; the WiX toolset comes from NuGet, nothing to install).
 # OpenVINO and the model are not needed here: the app installs them itself when text correction is enabled in settings.
-param([switch]$Zip)
+param([switch]$Zip, [switch]$Msi)
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 $Dist = "dist\KeyboardSwitcher"
@@ -29,4 +30,14 @@ if ($Zip) {
     if (Test-Path $zipOut) { Remove-Item $zipOut }
     Compress-Archive -Path $Dist -DestinationPath $zipOut
     Write-Host "Archive: $zipOut" -ForegroundColor Green
+}
+
+if ($Msi) {
+    $version = ([xml](Get-Content src\KeyboardSwitcher\KeyboardSwitcher.csproj)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
+    $appDir = (Resolve-Path $Dist).Path
+    & dotnet build installer\KeyboardSwitcher.Installer.wixproj -c Release "-p:Version=$version" "-p:AppDir=$appDir" -nologo
+    if ($LASTEXITCODE -ne 0) { throw "Installer build failed" }
+    $msiFile = Get-ChildItem installer\bin -Recurse -Filter "KeyboardSwitcher-$version-win-x64.msi" | Select-Object -First 1
+    Copy-Item $msiFile.FullName dist\ -Force
+    Write-Host "Installer: dist\$($msiFile.Name)" -ForegroundColor Green
 }

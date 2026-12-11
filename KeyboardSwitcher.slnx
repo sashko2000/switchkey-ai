@@ -1,0 +1,22 @@
+<Solution>
+  <Folder Name="/Solution Items/">
+    <File Path="README.md" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/KeyboardSwitcher/KeyboardSwitcher.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/DetectorTests/DetectorTests.csproj" />
+    <Project Path="tests/KeyboardSwitcher.Tests/KeyboardSwitcher.Tests.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/KeyProbe/KeyProbe.csproj" />
+    <Project Path="tools/ModelTests/ModelTests.csproj" />
+  </Folder>
+  <Folder Name="/installer/">
+    <!-- As files, not as a project: Visual Studio shows the WiX project as "incompatible" even with the HeatWave
+         extension, and the installer is built from the command line anyway (build_msi.bat). -->
+    <File Path="installer/KeyboardSwitcher.Installer.wixproj" />
+    <File Path="installer/Package.wxs" />
+  </Folder>
+</Solution>
