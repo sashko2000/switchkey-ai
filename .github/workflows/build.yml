@@ -14,7 +14,7 @@ jobs:
         with:
           dotnet-version: 10.0.x
       - name: Build
-        run: dotnet build KeyboardSwitcher.sln -c Release
+        run: dotnet build KeyboardSwitcher.slnx -c Release
       - name: Unit tests (layout detection, model logic with fake models and servers)
         run: dotnet test tests/KeyboardSwitcher.Tests -c Release --logger "console;verbosity=normal"
       - name: Publish
