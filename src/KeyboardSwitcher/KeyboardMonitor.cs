@@ -50,24 +50,6 @@ internal sealed class KeyboardMonitor : IDisposable
     private Lang? _prevLang;         // the language of the last word in this window
     private Lang? _lastCyrillic;     // which Cyrillic layout was used last (Russian/Ukrainian)
     private int _sinceCyrillic = 99; // words since the last Russian/Ukrainian word
-    private readonly List<string> _recent = new();   // the last few words as shown (context for the learning journal)
-
-    /// <summary>Record corrections for learning (the Corrected event is raised only when this is on).</summary>
-    public bool Learning { get; set; }
-
-    /// <summary>With Learning: also report every automatic switch (kind "auto").</summary>
-    public bool LogSwitches { get; set; }
-
-    private void ReportAuto(List<KeyStroke> keys, Lang from, Lang to, string result, string reason, IntPtr fg)
-    {
-        if (!Learning || !LogSwitches) return;
-        var e = new LearnEvent(DateTime.Now, "auto", Layouts.TextFor(keys, from), result, UserWord.Code(from), UserWord.Code(to),
-            string.Join(" ", _recent), AppOf(fg), reason);
-        ThreadPool.QueueUserWorkItem(_ => Corrected?.Invoke(e));
-    }
-
-    /// <summary>The user corrected a word (only while Learning is on). Raised outside the hook.</summary>
-    public event Action<LearnEvent>? Corrected;
 
     private Thread? _thread;
     private uint _threadId;
@@ -256,7 +238,6 @@ internal sealed class KeyboardMonitor : IDisposable
                         // Switch the layout and type the same keys again (inserting Unicode characters in Notepad
                         // with a Cyrillic layout produced "аааа" instead of "мама")
                         Input.SwitchAndRetype(singleLang, 1, keys, single, vk);
-                        ReportAuto(keys, lang.Value, singleLang, single, context != null && _prevLang == lang.Value ? "single-context" : "single", fg);
                         _last = vk == VK_SPACE ? new LastWord(keys, lang.Value, singleLang, vk, Auto: true) : null;
                         _prevLang = singleLang;
                         WordDone(keys, lang.Value, singleLang, true);
@@ -273,7 +254,6 @@ internal sealed class KeyboardMonitor : IDisposable
                     && Layouts.KeysFor(punct, lang.Value) is { } punctKeys)
                 {
                     Input.SwitchAndRetype(lang.Value, keys.Count, punctKeys, punct, vk);
-                    ReportAuto(keys, lang.Value, lang.Value, punct, "trailing-punct", fg);
                     _last = null;   // nothing to undo with Ctrl+Alt+Z
                     _prevLang = lang.Value;
                     if (lang.Value is Lang.Ru or Lang.Uk) _lastCyrillic = lang.Value;
@@ -302,7 +282,6 @@ internal sealed class KeyboardMonitor : IDisposable
                     // Switch the layout and type the same keys again (inserting Unicode characters in Notepad
                     // with a Cyrillic layout produced "аааа" instead of "мама")
                     Input.SwitchAndRetype(other, backspaces, retype, text, vk);
-                    ReportAuto(keys, lang.Value, other, converted, why, fg);
                     // Undo is possible only after Space: after Enter/Tab the message is already sent or focus has moved
                     _last = vk == VK_SPACE ? new LastWord(keys, lang.Value, other, vk, Auto: true) : null;
                     _prevLang = other;
@@ -370,7 +349,6 @@ internal sealed class KeyboardMonitor : IDisposable
     private void ErasedWhole(LastWord w)
     {
         _retype = new Retype(w.Keys, w.Shown, w.TypedIn, w.Auto, true, DateTime.Now, Input.CurrentLang());
-        if (_recent.Count > 0) _recent.RemoveAt(_recent.Count - 1);
     }
 
     /// <summary>
@@ -411,23 +389,13 @@ internal sealed class KeyboardMonitor : IDisposable
             forGood = _undone[right] >= 2;
             if (forGood) _detector.AddNeverSwitch(right);
         }
-        // The retyped word will be switched by the app itself: typed in the wrong layout again, not a correction
+        // The retyped word will be switched by the app itself anyway: not a correction, don't log it
         bool switchesNow = !undo && _detector.ShouldSwitch(keys, lang, cands, out _, out _, out _);
-        // The app would have produced this very text from the erased word: it was not the app's mistake (the user was
-        // faster, or the auto-correction was off there - code editor, Visual Studio starting)
-        bool wouldHave = !r.Auto && _detector.ShouldSwitch(keys, r.Shown, cands, out _, out var conv, out _) && conv == right;
-        string kind = undo ? "undo" : wouldHave ? "missed" : "manual";
-        var learn = Learning && !switchesNow ? new LearnEvent(DateTime.Now, kind, wrong, right, UserWord.Code(r.Shown), UserWord.Code(lang),
-            string.Join(" ", _recent), AppOf(fg)) : null;
         if (!switchesNow)
             Log.Write(undo ? $"Automatic switch undone by retyping the word{(forGood ? " (the second time: never switched again)" : "")}"
                            : "Layout corrected by retyping a word");
-        if (forGood || learn != null)
-            ThreadPool.QueueUserWorkItem(_ =>
-            {
-                if (forGood) WordRejected?.Invoke(right);
-                if (learn != null) Corrected?.Invoke(learn);
-            });
+        if (forGood)
+            ThreadPool.QueueUserWorkItem(_ => WordRejected?.Invoke(right));
         return undo;
     }
 
@@ -457,14 +425,10 @@ internal sealed class KeyboardMonitor : IDisposable
             _history.Add(new Typed(keys, typedIn, lang, auto, DateTime.Now));
             if (_history.Count > HistorySize) _history.RemoveAt(0);
         }
-        if (!Learning) { _recent.Clear(); return; }
-        _recent.Add(Layouts.TextFor(keys, lang));
-        if (_recent.Count > 4) _recent.RemoveAt(0);
     }
 
     private void ResetAll()
     {
-        _recent.Clear();
         _retype = null;
         _erasing = null;
         _partial = null;
@@ -475,12 +439,6 @@ internal sealed class KeyboardMonitor : IDisposable
         _overflow = false;
     }
 
-
-    private static string AppOf(IntPtr hwnd)
-    {
-        GetWindowThreadProcessId(hwnd, out uint pid);
-        return ProcessFileName(pid);
-    }
 
     public void SetUserWords(IEnumerable<string> words)
     {
@@ -512,7 +470,6 @@ internal sealed class KeyboardMonitor : IDisposable
         List<KeyStroke> keys;
         Lang target;
         string? rejected = null;
-        LearnEvent? learn = null;
 
         lock (_sync)
         {
@@ -525,9 +482,6 @@ internal sealed class KeyboardMonitor : IDisposable
                 text = Layouts.TextFor(_word, target);
                 keys = new List<KeyStroke>(_word);
                 sep = 0;
-                if (Learning)
-                    learn = new LearnEvent(DateTime.Now, "manual", Layouts.TextFor(_word, lang), text, UserWord.Code(lang), UserWord.Code(target),
-                        string.Join(" ", _recent), AppOf(fg));
                 // the word stays the same set of keys and the layout changes - everything stays consistent
             }
             else if (_last != null)
@@ -543,13 +497,6 @@ internal sealed class KeyboardMonitor : IDisposable
                     rejected = Layouts.TextFor(_last.Keys, _last.TypedIn);
                     _detector.AddNeverSwitch(rejected);
                 }
-                if (Learning)
-                {
-                    var before = _recent.Count > 0 ? string.Join(" ", _recent.Take(_recent.Count - 1)) : "";
-                    learn = new LearnEvent(DateTime.Now, _last.Auto ? "undo" : "manual", Layouts.TextFor(_last.Keys, _last.Shown), text,
-                        UserWord.Code(_last.Shown), UserWord.Code(target), before, AppOf(fg));
-                    if (_recent.Count > 0) _recent[^1] = text;
-                }
                 _last = _last with { Shown = target, Auto = false };
             }
             else return false;
@@ -561,7 +508,6 @@ internal sealed class KeyboardMonitor : IDisposable
         Input.SwitchAndRetype(target, backspaces, keys, text, sep);
 
         if (rejected != null) WordRejected?.Invoke(rejected);
-        if (learn != null) Corrected?.Invoke(learn);
         return true;
     }
 

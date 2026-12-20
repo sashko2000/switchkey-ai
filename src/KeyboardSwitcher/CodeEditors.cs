@@ -37,6 +37,16 @@ internal sealed class CodeEditorProbe : IDisposable
     private string _lastLogged = "";
     private uint _cachedPid;
     private string _cachedExe = "";
+    private IntPtr _askedFocus;         // the focused window UI Automation was last asked about
+    private DateTime _askedTime;        // when (its answer is reused until it changes or goes stale)
+    private bool _askedEditor;          // the answer: was it the code editor
+
+    /// <summary>
+    /// Reuse the last UI Automation answer while the keyboard focus stays on the same control. Asking Visual Studio
+    /// on every word froze it (each cross-process request can take tens of seconds): now it is asked once per focus
+    /// change, and at most once every few seconds while typing in the same place.
+    /// </summary>
+    internal static readonly TimeSpan FocusCacheTime = TimeSpan.FromSeconds(4);
     private DateTime _cachedStart;                                  // when the program was started
     private readonly Dictionary<uint, DateTime> _pause = new();     // process -> don't ask UI Automation until
 
@@ -105,6 +115,13 @@ internal sealed class CodeEditorProbe : IDisposable
                     continue;
                 }
 
+                // Same focused control as a moment ago: keep the answer, don't ask Visual Studio again
+                if (gi.hwndFocus == _askedFocus && _askedFocus != IntPtr.Zero && DateTime.Now - _askedTime < FocusCacheTime)
+                {
+                    _inEditor = _askedEditor;
+                    continue;
+                }
+
                 // Starting up, busy, or recently answered from a web view: don't ask now
                 var why = Hold(hwnd, pid);
                 if (why != null)
@@ -143,6 +160,9 @@ internal sealed class CodeEditorProbe : IDisposable
                     Log.Write($"{_cachedExe}: UI Automation answered in {sw.ElapsedMilliseconds} ms - pausing");
                 }
                 _inEditor = IsCodeEditor(_cachedExe, cls);
+                _askedFocus = gi.hwndFocus;
+                _askedTime = DateTime.Now;
+                _askedEditor = _inEditor;
                 var line = $"{_cachedExe}: focus {cls ?? "?"} -> {(_inEditor ? "code editor, no auto-correction" : "auto-correction")}";
                 if (line != _lastLogged) { Log.Write(line); _lastLogged = line; }
             }

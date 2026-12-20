@@ -287,8 +287,6 @@ internal sealed class SettingsWindow
             AiMaxChars = src.AiMaxChars,
             NeverSwitch = src.NeverSwitch,
             UserWords = src.UserWords,
-            LearnFromCorrections = src.LearnFromCorrections,
-            LearnLogSwitches = src.LearnLogSwitches,
             ExcludedApps = ListItems(),
         };
         return s;

@@ -7,13 +7,13 @@ using static KeyboardSwitcher.Native;
 namespace KeyboardSwitcher;
 
 /// <summary>Tray icon, menu and hotkeys. Runs on the app's main thread.</summary>
-internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWindow.IHost, ChatWindow.IHost, NetModelsWindow.IHost, LearnWindow.IHost
+internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWindow.IHost, ChatWindow.IHost, NetModelsWindow.IHost
 {
     private const uint WM_TRAY = WM_APP + 1, WM_INVOKE = WM_APP + 2;
     private const int HK_LAST = 1, HK_SELECTION = 2, HK_AI = 3, HK_TRANSLATE = 4, HK_CHAT = 5;
     private static readonly int[] AllHotkeyIds = { HK_LAST, HK_SELECTION, HK_AI, HK_TRANSLATE, HK_CHAT };
     private const int CMD_AUTO = 1, CMD_LAST = 2, CMD_SEL = 3, CMD_AI = 4, CMD_TRANSLATE = 5, CMD_RELOAD = 6, CMD_UNLOAD = 7, CMD_ASSISTANT = 13, CMD_CHAT = 14,
-        CMD_SETTINGS = 8, CMD_CANCEL_INSTALL = 9, CMD_LOG = 10, CMD_ABOUT = 11, CMD_EXIT = 12, CMD_LEARN_REC = 15, CMD_LEARN = 16;
+        CMD_SETTINGS = 8, CMD_CANCEL_INSTALL = 9, CMD_LOG = 10, CMD_ABOUT = 11, CMD_EXIT = 12;
     private const string AppName = "KeyboardSwitcher";
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
@@ -64,11 +64,6 @@ internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWind
                 _settings.Save();
             }
         });
-        _monitor.Corrected += e => Invoke(() =>
-        {
-            LearnLog.Add(e);
-            LearnWindow.Current?.Refresh();
-        });
     }
 
     public void Run()
@@ -93,8 +88,6 @@ internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWind
             if (cw != IntPtr.Zero && (_chat!.PreTranslate(ref msg) || IsDialogMessage(cw, ref msg))) continue;
             var nw = NetModelsWindow.Current?.Hwnd ?? IntPtr.Zero;
             if (nw != IntPtr.Zero && (NetModelsWindow.Current!.PreTranslate(ref msg) || IsDialogMessage(nw, ref msg))) continue;
-            var lw = LearnWindow.Current?.Hwnd ?? IntPtr.Zero;
-            if (lw != IntPtr.Zero && (LearnWindow.Current!.PreTranslate(ref msg) || IsDialogMessage(lw, ref msg))) continue;
             TranslateMessage(ref msg);
             DispatchMessage(ref msg);
         }
@@ -297,9 +290,6 @@ internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWind
             }
         }
         AppendMenu(m, MF_SEPARATOR, UIntPtr.Zero, null);
-        AppendMenu(m, MF_STRING | (_settings.LearnFromCorrections ? MF_CHECKED : 0), (UIntPtr)CMD_LEARN_REC, L.T("menu.learn_rec", LearnLog.Count()));
-        AppendMenu(m, MF_STRING, (UIntPtr)CMD_LEARN, L.T("menu.learn"));
-        AppendMenu(m, MF_SEPARATOR, UIntPtr.Zero, null);
         AppendMenu(m, MF_STRING, (UIntPtr)CMD_SETTINGS, L.T("menu.settings"));
         AppendMenu(m, MF_STRING, (UIntPtr)CMD_LOG, L.T("menu.log"));
         AppendMenu(m, MF_STRING, (UIntPtr)CMD_ABOUT, L.T("menu.about"));
@@ -339,8 +329,6 @@ internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWind
                 else LoadModel();
                 break;
             case CMD_SETTINGS: OpenSettings(); break;
-            case CMD_LEARN_REC: SetLearning(!_settings.LearnFromCorrections); break;
-            case CMD_LEARN: LearnWindow.Open(this, _iconOn); break;
             case CMD_CANCEL_INSTALL: _installCts?.Cancel(); break;
             case CMD_LOG: if (File.Exists(Log.FilePath)) Open("notepad.exe", Log.FilePath); break;
             case CMD_ABOUT:
@@ -361,7 +349,6 @@ internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWind
         _assistant?.Close();
         _chat?.Close();
         _settingsWindow?.Close();
-        LearnWindow.Current?.Close();
         DestroyWindow(_hwnd);
     }
 
@@ -380,8 +367,6 @@ internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWind
         _monitor.Editors.Enabled = _settings.SkipCodeEditors;
         _monitor.SetNeverSwitch(_settings.NeverSwitch);
         _monitor.SetUserWords(_settings.UserWords);
-        _monitor.Learning = _settings.LearnFromCorrections;
-        _monitor.LogSwitches = _settings.LearnLogSwitches;
         _monitor.SetPriority(_settings.EffectiveLayoutPriority);
         if (!first && _settingsWindow == null) RegisterHotkeys();
         UpdateIcon();
@@ -835,11 +820,6 @@ internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWind
         var from = Layouts.GuessLang(text);
         var to = _monitor.BestTextTarget(text, from);
         var converted = Layouts.ConvertText(text, from, to);
-        if (_settings.LearnFromCorrections && text.Trim().Length > 0 && text.Length <= 200)
-        {
-            LearnLog.Add(new LearnEvent(DateTime.Now, "selection", text.Trim(), converted.Trim(), UserWord.Code(from), UserWord.Code(to)));
-            LearnWindow.Current?.Refresh();
-        }
         _monitor.ResetWord();
         Input.PasteText(converted, prev);
         Input.SwitchLayout(to);
@@ -1025,57 +1005,6 @@ internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWind
     }
 
     public void ChatClosed() => _chat = null;
-
-    // ------------------------------------------------------------------ learning from corrections
-
-    public void SetLearning(bool on)
-    {
-        _settings.LearnFromCorrections = on;
-        _monitor.Learning = on;
-        _settings.Save();
-        Log.Write("Learning from corrections " + (on ? "on" : "off"));
-        if (on) Notify(AppName, L.T("note.learn_on"));
-    }
-
-    public void SetLogSwitches(bool on)
-    {
-        _settings.LearnLogSwitches = on;
-        _monitor.LogSwitches = on;
-        _settings.Save();
-        Log.Write("Recording of automatic switches " + (on ? "on" : "off"));
-    }
-
-    public void ChangeRules(IReadOnlyList<LearnRule> add, IReadOnlyList<LearnRule> remove)
-    {
-        LearnAnalysis.Apply(add, _settings);
-        foreach (var r in remove)
-        {
-            if (r.Type == "always") _settings.UserWords.RemoveAll(w => UserWord.TryParse(w, out var l, out var x) && UserWord.Code(l) == r.Lang && x.Equals(r.Word, StringComparison.OrdinalIgnoreCase));
-            else if (r.Type == "never") _settings.NeverSwitch.RemoveAll(w => w.Equals(r.Word, StringComparison.OrdinalIgnoreCase));
-        }
-        _settings.Save();
-        _monitor.SetNeverSwitch(_settings.NeverSwitch);
-        _monitor.SetUserWords(_settings.UserWords);
-        Log.Write($"Learning: {add.Count} rules added, {remove.Count} removed");
-    }
-
-    public (string Title, bool Network) LearnModel => (ModelTitle(_settings.AiModel), NetModels.IsNet(_settings.AiModel));
-
-    public void AskModel(string system, Func<int, string> user, Action<string?, string?> done)
-    {
-        if (InstallRunning) { done(null, L.T("err.still_installing", _installStatus)); return; }
-        if (!_settings.AiEnabled || (_ai.Status != AiCorrector.State.Ready && !AiPlatform.Installed(_settings)))
-        {
-            done(null, L.T("err.not_installed"));
-            return;
-        }
-        if (AiBusy) { done(null, L.T("note.busy")); return; }
-        var job = new AiJob(new AssistantTask(AiAction.Explain), "learning", null, 0, IntPtr.Zero, ToWindow: true,
-            Work: ai => ai.Ask(system, user(ai.PromptBudget)), Done: done);
-        if (_ai.Status == AiCorrector.State.Ready) { Execute(job); return; }
-        _pending = job;
-        if (_ai.Status != AiCorrector.State.Loading) LoadModel();
-    }
 
     // ------------------------------------------------------------------ model choice in the windows, network models
 

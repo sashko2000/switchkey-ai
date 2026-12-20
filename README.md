@@ -83,14 +83,9 @@ and Hindi (the Windows language by default).
 - **One-letter words after an English name:** in a Russian/Ukrainian sentence a single letter after an English word
   goes back to Cyrillic (`у меня AMD b Intel` → `у меня AMD и Intel`). It applies only right after Cyrillic text and
   to lower-case letters, so `Plan B` and lists like `a b c` stay.
-- **Learning from corrections** (tray menu → *Learning: record my corrections*): while it is on, the app writes down
-  what you fix - a word erased with Backspace / Ctrl+Backspace (or selected with the mouse or Shift+arrows and
-  erased or typed over) and typed again with the same keys in another layout, words converted with Ctrl+Alt+Z, converted selections - to
-  `%APPDATA%\KeyboardSwitcher\learning.jsonl` (on this computer only). *Learning: analysis and rules* shows rules
-  found in the journal ("always switch to `kubectl`", "never switch `ok`"); *Ask the model* lets the current model
-  suggest more (with a network model the journal is sent to the provider, after a confirmation). Apply the rules you
-  choose; *My rules* lists the learned ones and removes them. *Also record every automatic switch* adds each automatic
-  switch with the detector's reason (kind `auto`) - to measure accuracy for a while; clear the journal afterwards.
+- **Own words** (`Settings.cs`, `UserWords`, as `ru:слово` / `en:word`): terms, names and abbreviations the
+  dictionaries miss, always switched to when they come out in another layout. Undoing a fix (Ctrl+Alt+Z, or retyping
+  the word in its original layout) adds the word to the never-switch list, so it is not fixed again.
 - **Programs run as administrator** (e.g. Visual Studio started "as administrator"): Windows doesn't pass their
   keystrokes to normal programs. Turn on *Also work in programs run as administrator*: KeyboardSwitcher restarts with
   admin rights (one UAC prompt) and creates the Task Scheduler task "KeyboardSwitcher (administrator)". From then on a
