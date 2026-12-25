@@ -185,7 +185,7 @@ internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWind
 
     private string Tooltip()
     {
-        var t = L.T("tip.auto", AppName, L.T(_monitor.AutoSwitch ? "tip.on" : "tip.off"));
+        var t = L.T("tip.auto", $"{AppName} {Updater.CurrentVersion}", L.T(_monitor.AutoSwitch ? "tip.on" : "tip.off"));
         if (_settings.AiEnabled || InstallRunning) t += "\n" + L.T("tip.model", _aiBusy ? L.T("tip.working") : AiStatusText);
         return t.Length > 127 ? t[..127] : t;
     }
@@ -352,7 +352,7 @@ internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWind
             case CMD_ABOUT:
                 MessageBox(_hwnd,
                     L.T("about.text", _settings.HotkeyConvertLastWord, _settings.HotkeyConvertSelection, _settings.HotkeyAiFix, _settings.HotkeyTranslate, _settings.HotkeyChat),
-                    AppName, 0x40);
+                    $"{AppName} {Updater.CurrentVersion}", 0x40);
                 break;
             case CMD_UPDATE: _ = InstallUpdateAsync(); break;
             case CMD_CHECK_UPDATES: _ = CheckForUpdatesAsync(manual: true); break;
