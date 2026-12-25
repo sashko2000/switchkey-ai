@@ -117,6 +117,7 @@ internal static unsafe class Native
     [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
     [DllImport("user32.dll")] public static extern IntPtr CreatePopupMenu();
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool AppendMenu(IntPtr hMenu, uint flags, UIntPtr id, string? text);
+    [DllImport("user32.dll")] public static extern bool SetMenuDefaultItem(IntPtr hMenu, uint item, uint byPos);
     [DllImport("user32.dll")] public static extern bool DestroyMenu(IntPtr hMenu);
     [DllImport("user32.dll")] public static extern int TrackPopupMenu(IntPtr hMenu, uint flags, int x, int y, int reserved, IntPtr hWnd, IntPtr rect);
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);

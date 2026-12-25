@@ -87,6 +87,12 @@ public sealed class Settings
     /// </summary>
     public bool RunElevated { get; set; } = false;
 
+    /// <summary>Check GitHub for a newer release (a minute after start, then once a day) and offer to install it.</summary>
+    public bool CheckForUpdates { get; set; } = true;
+
+    /// <summary>The version the user was already notified about (so one release is announced once).</summary>
+    public string UpdateNotifiedVersion { get; set; } = "";
+
     /// <summary>Apps in which auto-switching is disabled (exe file name).</summary>
     public List<string> ExcludedApps { get; set; } = new()
     {

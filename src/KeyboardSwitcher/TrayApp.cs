@@ -13,7 +13,7 @@ internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWind
     private const int HK_LAST = 1, HK_SELECTION = 2, HK_AI = 3, HK_TRANSLATE = 4, HK_CHAT = 5;
     private static readonly int[] AllHotkeyIds = { HK_LAST, HK_SELECTION, HK_AI, HK_TRANSLATE, HK_CHAT };
     private const int CMD_AUTO = 1, CMD_LAST = 2, CMD_SEL = 3, CMD_AI = 4, CMD_TRANSLATE = 5, CMD_RELOAD = 6, CMD_UNLOAD = 7, CMD_ASSISTANT = 13, CMD_CHAT = 14,
-        CMD_SETTINGS = 8, CMD_CANCEL_INSTALL = 9, CMD_LOG = 10, CMD_ABOUT = 11, CMD_EXIT = 12;
+        CMD_SETTINGS = 8, CMD_CANCEL_INSTALL = 9, CMD_LOG = 10, CMD_ABOUT = 11, CMD_EXIT = 12, CMD_UPDATE = 17, CMD_CHECK_UPDATES = 18, CMD_AUTO_UPDATE = 19;
     private const string AppName = "KeyboardSwitcher";
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
@@ -46,9 +46,14 @@ internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWind
     private AiJob? _pending;                 // task waiting for the model to load
     private bool _installStoppedForSwitch;   // the installation was stopped because another model was chosen
     private const int IdleTimerId = 1;
+    private const int UpdateTimerId = 3;
     private CancellationTokenSource? _installCts;
     private string _installStatus = "";
     private string? _loadedModelDir;
+    private UpdateInfo? _update;        // the newer release, when one is available
+    private bool _updating;
+    private DateTime _updateCheckedAt = DateTime.MinValue;
+    private static readonly TimeSpan UpdateCheckInterval = TimeSpan.FromDays(1);
 
     public TrayApp(Settings settings, KeyboardMonitor monitor, AiCorrector ai)
     {
@@ -76,6 +81,8 @@ internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWind
         SyncAutostart();
         if (_settings.RunElevated && !Elevation.IsElevated) Notify(AppName, L.T("note.not_elevated"), true);
         SetTimer(_hwnd, (UIntPtr)IdleTimerId, 30_000, IntPtr.Zero); // model idle check
+        Updater.DeleteDownloads();                                 // left from a previous update
+        SetTimer(_hwnd, (UIntPtr)UpdateTimerId, 60_000, IntPtr.Zero); // first update check a minute after start
 
         while (GetMessage(out var msg, IntPtr.Zero, 0, 0) > 0)
         {
@@ -237,7 +244,9 @@ internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWind
                     while (_queue.TryDequeue(out var a)) a();
                     return IntPtr.Zero;
                 case WM_TIMER:
-                    if ((int)wParam == TrayRetryTimerId) AddTrayIcon(); else UnloadIfIdle();
+                    if ((int)wParam == TrayRetryTimerId) AddTrayIcon();
+                    else if ((int)wParam == UpdateTimerId) OnUpdateTimer();
+                    else UnloadIfIdle();
                     return IntPtr.Zero;
                 case WM_DESTROY:
                     PostQuitMessage(0);
@@ -270,6 +279,12 @@ internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWind
     private void ShowMenu()
     {
         var m = CreatePopupMenu();
+        if (_update is { } up)
+        {
+            AppendMenu(m, MF_STRING | (_updating ? MF_GRAYED : 0), (UIntPtr)CMD_UPDATE,
+                L.T(_updating ? "menu.update_installing" : Updater.CanInstall ? "menu.update_install" : "menu.update_open", up.Version.ToString()));
+            AppendMenu(m, MF_SEPARATOR, UIntPtr.Zero, null);
+        }
         AppendMenu(m, MF_STRING | (_monitor.AutoSwitch ? MF_CHECKED : 0), (UIntPtr)CMD_AUTO, L.T("menu.auto"));
         AppendMenu(m, MF_STRING, (UIntPtr)CMD_LAST, L.T("menu.last") + "\t" + _settings.HotkeyConvertLastWord);
         AppendMenu(m, MF_STRING, (UIntPtr)CMD_SEL, L.T("menu.sel") + "\t" + _settings.HotkeyConvertSelection);
@@ -292,10 +307,13 @@ internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWind
         AppendMenu(m, MF_SEPARATOR, UIntPtr.Zero, null);
         AppendMenu(m, MF_STRING, (UIntPtr)CMD_SETTINGS, L.T("menu.settings"));
         AppendMenu(m, MF_STRING, (UIntPtr)CMD_LOG, L.T("menu.log"));
+        AppendMenu(m, MF_STRING | (_settings.CheckForUpdates ? MF_CHECKED : 0), (UIntPtr)CMD_AUTO_UPDATE, L.T("menu.update_auto"));
+        if (_update is null) AppendMenu(m, MF_STRING, (UIntPtr)CMD_CHECK_UPDATES, L.T("menu.update_check"));
         AppendMenu(m, MF_STRING, (UIntPtr)CMD_ABOUT, L.T("menu.about"));
         AppendMenu(m, MF_SEPARATOR, UIntPtr.Zero, null);
         AppendMenu(m, MF_STRING, (UIntPtr)CMD_EXIT, L.T("menu.exit"));
 
+        if (_update != null && !_updating) SetMenuDefaultItem(m, (uint)CMD_UPDATE, 0);
         GetCursorPos(out var p);
         SetForegroundWindow(_hwnd);
         int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, p.X, p.Y, 0, _hwnd, IntPtr.Zero);
@@ -336,16 +354,101 @@ internal sealed class TrayApp : IDisposable, SettingsWindow.IHost, AssistantWind
                     L.T("about.text", _settings.HotkeyConvertLastWord, _settings.HotkeyConvertSelection, _settings.HotkeyAiFix, _settings.HotkeyTranslate, _settings.HotkeyChat),
                     AppName, 0x40);
                 break;
+            case CMD_UPDATE: _ = InstallUpdateAsync(); break;
+            case CMD_CHECK_UPDATES: _ = CheckForUpdatesAsync(manual: true); break;
+            case CMD_AUTO_UPDATE:
+                _settings.CheckForUpdates = !_settings.CheckForUpdates;
+                _settings.Save();
+                if (_settings.CheckForUpdates) _ = CheckForUpdatesAsync(manual: false);
+                break;
             case CMD_EXIT:
                 Quit();
                 break;
         }
     }
 
+    // ------------------------------------------------------------------ updates (GitHub releases)
+
+    private void OnUpdateTimer()
+    {
+        SetTimer(_hwnd, (UIntPtr)UpdateTimerId, (uint)TimeSpan.FromHours(1).TotalMilliseconds, IntPtr.Zero);
+        if (_settings.CheckForUpdates && DateTime.UtcNow - _updateCheckedAt >= UpdateCheckInterval)
+            _ = CheckForUpdatesAsync(manual: false);
+    }
+
+    private async Task CheckForUpdatesAsync(bool manual)
+    {
+        if (_updating) return;
+        _updateCheckedAt = DateTime.UtcNow;
+        var update = await Updater.CheckAsync();
+        Invoke(() =>
+        {
+            if (update is null)
+            {
+                if (manual) Notify(L.T("note.update_title"), L.T("note.update_none", Updater.CurrentVersion.ToString()));
+                return;
+            }
+            _update = update;
+            string version = update.Version.ToString();
+            if (manual || _settings.UpdateNotifiedVersion != version)
+            {
+                _settings.UpdateNotifiedVersion = version;
+                _settings.Save();
+                Notify(L.T("note.update_title"), L.T(Updater.CanInstall ? "note.update_available" : "note.update_available_portable", version));
+            }
+        });
+    }
+
+    private async Task InstallUpdateAsync()
+    {
+        if (_update is null || _updating) return;
+
+        // The item may be a day old: install what is the latest now.
+        if (await Updater.CheckAsync() is { } latest && latest.Version >= _update.Version)
+        {
+            _update = latest;
+            _updateCheckedAt = DateTime.UtcNow;
+        }
+        var update = _update;
+        if (update is null) return;
+
+        if (!Updater.CanInstall || update.MsiUrl is null || update.Sha256 is null)
+        {
+            OpenReleasePage(update);
+            return;
+        }
+
+        _updating = true;
+        try
+        {
+            string msi = await Updater.DownloadAsync(update);
+            // The installer closes this app (and starts the new version) once the user agrees in the UAC prompt.
+            int exitCode = await Updater.InstallAsync(msi);
+            if (exitCode is not (0 or 3010 or 1602))
+                Invoke(() => Notify(L.T("note.update_title"),
+                    L.T("note.update_failed", new System.ComponentModel.Win32Exception(exitCode).Message), true));
+        }
+        catch (Exception ex)
+        {
+            Log.Write("Update failed: " + ex.Message);
+            var u = update;
+            Invoke(() => { Notify(L.T("note.update_title"), L.T("note.update_failed", ex.Message), true); OpenReleasePage(u); });
+        }
+        finally { _updating = false; }
+    }
+
+    private static void OpenReleasePage(UpdateInfo update)
+    {
+        if (!update.PageUrl.StartsWith("https://github.com/", StringComparison.OrdinalIgnoreCase)) return;
+        try { Process.Start(new ProcessStartInfo(update.PageUrl) { UseShellExecute = true }); }
+        catch (Exception ex) { Log.Write("Failed to open the release page: " + ex.Message); }
+    }
+
     private void Quit()
     {
         _installCts?.Cancel();
         KillTimer(_hwnd, (UIntPtr)IdleTimerId);
+        KillTimer(_hwnd, (UIntPtr)UpdateTimerId);
         _assistant?.Close();
         _chat?.Close();
         _settingsWindow?.Close();

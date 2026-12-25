@@ -86,6 +86,10 @@ and Hindi (the Windows language by default).
 - **Own words** (`Settings.cs`, `UserWords`, as `ru:слово` / `en:word`): terms, names and abbreviations the
   dictionaries miss, always switched to when they come out in another layout. Undoing a fix (Ctrl+Alt+Z, or retyping
   the word in its original layout) adds the word to the never-switch list, so it is not fixed again.
+- **Updates**: a minute after start and then once a day the app asks GitHub for the latest release. A newer version
+  shows a bold item at the top of the tray menu and one notification; it is installed when you click it — the MSI
+  downloads, its SHA‑256 (published by GitHub) is checked, and the installer upgrades in place (one UAC prompt). A copy
+  run from the zip opens the release page instead. Turn it off with *Check for updates automatically* in the tray menu.
 - **Programs run as administrator** (e.g. Visual Studio started "as administrator"): Windows doesn't pass their
   keystrokes to normal programs. Turn on *Also work in programs run as administrator*: KeyboardSwitcher restarts with
   admin rights (one UAC prompt) and creates the Task Scheduler task "KeyboardSwitcher (administrator)". From then on a
