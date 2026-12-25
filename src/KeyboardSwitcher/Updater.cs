@@ -21,13 +21,14 @@ internal static class Updater
     private const string LatestReleaseApi = $"https://api.github.com/repos/{Repository}/releases/latest";
     private const string DownloadPrefix = $"https://github.com/{Repository}/releases/download/";
 
+    // CurrentVersion is read first: CreateClient() (below) uses it, and static fields initialize in textual order.
+    public static Version CurrentVersion { get; } = Assembly.GetExecutingAssembly().GetName().Version is { } v
+        ? new Version(v.Major, v.Minor, v.Build < 0 ? 0 : v.Build) : new Version(0, 0, 0);
+
     private static readonly HttpClient Http = CreateClient();
 
     public static string DownloadDirectory { get; } = Path.Combine(Path.GetTempPath(), "KeyboardSwitcher-update");
     public static string InstallLogPath { get; } = Path.Combine(Path.GetTempPath(), "KeyboardSwitcher-update.log");
-
-    public static Version CurrentVersion { get; } = Assembly.GetExecutingAssembly().GetName().Version is { } v
-        ? new Version(v.Major, v.Minor, v.Build < 0 ? 0 : v.Build) : new Version(0, 0, 0);
 
     /// <summary>Where the MSI installs the app (ProgramFiles64\KeyboardSwitcher).</summary>
     private static string InstallDirectory { get; } = Path.Combine(
@@ -171,7 +172,7 @@ internal static class Updater
     private static HttpClient CreateClient()
     {
         var client = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
-        client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("KeyboardSwitcher", CurrentVersion.ToString()));
+        client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("KeyboardSwitcher", (CurrentVersion ?? new Version(0, 0, 0)).ToString()));
         return client;
     }
 }
